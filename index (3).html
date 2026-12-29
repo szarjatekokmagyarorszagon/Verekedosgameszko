@@ -1,0 +1,248 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pofonparti – kétjátékos verekedés</title>
+<meta name="claude:search" content="Kétjátékos verekedős játék magyarul. Két pálcikaharcos üti és rúgja egymást online vagy egy gépen, védekezéssel és ugrással, életerőcsíkkal.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{margin:0;background:#17132b;color:#fff;font:15px system-ui,sans-serif;text-align:center;user-select:none;-webkit-user-select:none}
+canvas{width:100%;max-width:900px;display:block;margin:auto}
+button{font:inherit;font-weight:700;padding:14px 16px;margin:4px;border:0;border-radius:10px;background:#3b3266;color:#fff;touch-action:none}
+p{margin:6px 10px}
+</style>
+<div style="color:#7dff9b;font-weight:700">✔ SZERVERES VERZIÓ 5</div>
+<p id="st">Kapcsolódás…</p>
+<div><button id="mk">Szerver létrehozása</button>
+<input id="code" placeholder="szerverkód" maxlength="20" autocapitalize="off" style="font:inherit;padding:12px;width:9em;border-radius:10px;border:0">
+<button id="go">Csatlakozás</button> <b id="srv">Még nincs szerver</b></div>
+<div id="browser"><h3 style="margin:8px">Nyitott szobák</h3><div id="rooms">Betöltés…</div></div>
+<button id="leave">Kilépés a szobából</button>
+<div id="lobby"><input id="nm" placeholder="neved" maxlength="14" style="font:inherit;padding:12px;width:8em;border-radius:10px;border:0"><button id="rd">Kész vagyok</button>
+<ul id="list" style="list-style:none;padding:0;margin:6px"></ul></div>
+<canvas id="c" width="800" height="400"></canvas>
+<div id="pad">
+<button data-k="KeyA">◀</button><button data-k="KeyW">Ugrás</button><button data-k="KeyD">▶</button>
+<button data-k="KeyF">Ütés</button><button data-k="KeyS">Védés</button><button data-k="KeyG">Rúgás</button>
+</div>
+<button id="again">Új menet (R)</button><button id="local">Egy gépen ketten</button>
+<p>Te: A/D mozgás, W ugrás, S védés, F ütés, G rúgás.<br>Egy gépen a 2. játékos: nyilak, K ütés, L rúgás.</p>
+<script>
+const PID=Math.random().toString(36).slice(2,12);
+function join(name){return new Promise((ok,no)=>{
+  let ws,you='',list=[],mine={},left=false,done=false;
+  const room={
+    peers:()=>list.map(p=>({peer:p.peer,sameTab:p.peer===you,kind:'viewer',presence:p.peer===you?mine:p.presence})),
+    presence:async v=>{mine=v;if(ws.readyState===1)ws.send(JSON.stringify(v))},
+    onConnection(){},join,leave:async()=>{left=true;if(ws.readyState===1)ws.send('{"bye":1}');ws.close();document.removeEventListener('visibilitychange',wake)}};
+  const open=()=>{
+    ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/?id='+PID+'&szoba='+encodeURIComponent(name));
+    ws.onmessage=m=>{const d=JSON.parse(m.data);you=d.you;list=d.list;if(!done){done=true;ok(room)}};
+    ws.onclose=()=>{if(!done){done=true;left=true;no()}else if(!left)setTimeout(()=>{if(ws.readyState===3)open()},1000)};
+  };
+  const wake=()=>{if(!document.hidden&&!left&&ws.readyState===3)open()};
+  document.addEventListener('visibilitychange',wake);
+  open();
+})}
+window.claude={use:async()=>({join,peers:()=>[],presence:async()=>{},onConnection(){}})};
+</script>
+<script>
+const $=id=>document.getElementById(id),x=$('c').getContext('2d'),keys={},GY=340;
+const MOVES={p:{dmg:7,reach:75,dur:.25,cd:.35},k:{dmg:13,reach:95,dur:.4,cd:.7}};
+const make=i=>({x:i?600:200,y:GY,vy:0,f:i?-1:1,a:null,t:0,cd:0,n:0,b:false,h:100,seen:{}});
+let me=make(0),foe=make(1),room=null,local=false,slot=-1,round=0,losses=0,wins=0,counted=false,peer=null,last=performance.now(),sent=0;
+const joined=Date.now();
+
+function press(k,v){keys[k]=v}
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(/Arrow|Space/.test(e.code))e.preventDefault();if(e.code==='KeyR')again();press(e.code,true)});
+addEventListener('keyup',e=>press(e.code,false));
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+for(const b of $('pad').children){
+  b.onpointerdown=()=>press(b.dataset.k,true);
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>press(b.dataset.k,false);
+}
+function reset(){const s=local?0:Math.max(slot,0);me=make(s);foe=make(1-s);counted=false}
+function again(){if(me.h>0&&foe.h>0)return;round++;reset()}
+$('again').onclick=again;
+$('local').onclick=()=>{local=!local;wins=losses=0;reset();$('local').textContent=local?'Vissza az online játékhoz':'Egy gépen ketten'};
+
+function control(p,dt,L,R,U,B,P,K){
+  p.cd-=dt;p.t-=dt;if(p.t<=0)p.a=null;
+  p.b=!!keys[B]&&p.y>=GY&&!p.a;
+  if(!p.b){const d=(keys[R]?1:0)-(keys[L]?1:0);p.x=Math.max(30,Math.min(770,p.x+d*260*dt))}
+  if(keys[U]&&p.y>=GY&&!p.b)p.vy=-520;
+  p.vy+=1500*dt;p.y=Math.min(GY,p.y+p.vy*dt);if(p.y>=GY)p.vy=0;
+  const a=keys[P]?'p':keys[K]?'k':null;
+  if(a&&p.cd<=0&&!p.b){p.a=a;p.n++;p.t=MOVES[a].dur;p.cd=MOVES[a].cd}
+}
+function hit(att,def){
+  const m=MOVES[att.a];if(!m||def.seen.n===att.n)return;
+  const d=(def.x-att.x)*att.f;
+  if(d>-10&&d<m.reach&&Math.abs(def.y-att.y)<70){
+    def.seen.n=att.n;
+    const blocked=def.b&&def.f!==att.f;
+    def.h=Math.max(0,def.h-(blocked?2:m.dmg));
+  }
+}
+let ready=false,foeReady=false,shown='';
+$('rd').onclick=()=>{ready=!ready;$('rd').textContent=ready?'Kész ✔ (mégse)':'Kész vagyok'};
+function lobby(players){
+  const rows=players.map((p,i)=>(p.presence.nm||'Játékos '+(i+1))+(p.sameTab?' (te)':'')+' – '+(i===0?'kék':i===1?'piros':'várakozik')+(i<2?(p.presence.rd?', kész ✔':', nem kész'):''));
+  const key=rows.join('|');if(key===shown)return;shown=key;
+  $('list').replaceChildren(...rows.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
+}
+function online(){
+  if(!room)return;
+  const list=room.peers().filter(p=>p.kind==='viewer'&&p.presence&&typeof p.presence.j==='number')
+    .sort((a,b)=>a.presence.j-b.presence.j||(a.peer<b.peer?-1:1));
+  lobby(list);
+  const s=list.findIndex(p=>p.sameTab);
+  if(s!==slot){slot=s;reset()}
+  const other=s===0?list[1]:s===1?list[0]:null;
+  if((other?other.peer:null)!==peer){peer=other?other.peer:null;wins=losses=0;reset()}
+  if(!other){$('st').textContent=s>1?'Már ketten játszanak, várj a sorodra.':'Várakozás az ellenfélre… Hozz létre szervert, és küldd el a kódot!';return}
+  $('st').textContent='Te vagy a '+(s?'piros (jobb oldal)':'kék (bal oldal)')+' harcos.';
+  const q=other.presence,num=(v,d)=>Number.isFinite(v)?v:d;
+  if(num(q.g,0)>round){round=q.g;reset()}
+  wins=num(q.l,0);foeReady=!!q.rd;
+  if(!(ready&&foeReady))$('st').textContent+=' Mindketten nyomjátok meg a „Kész vagyok” gombot! (Addig gyakorolhatsz.)';
+  if(num(q.g,0)===round)Object.assign(foe,{x:num(q.x,foe.x),y:num(q.y,GY),f:q.f===1?1:-1,a:MOVES.hasOwnProperty(q.a)?q.a:null,n:num(q.n,0),b:!!q.b,h:num(q.h,100)});
+}
+function fighter(p,col){
+  x.strokeStyle=x.fillStyle=col;x.lineWidth=9;x.lineCap='round';
+  const X=p.x,Y=p.y,f=p.f,line=(a,b,c,d)=>{x.beginPath();x.moveTo(X+a*f,Y+b);x.lineTo(X+c*f,Y+d);x.stroke()};
+  x.beginPath();x.arc(X,Y-108,17,0,7);x.fill();
+  line(0,-90,0,-45);line(0,-45,-18,0);
+  if(p.a==='k')line(0,-45,75,-60);else line(0,-45,18,0);
+  if(p.a==='p'){line(0,-80,65,-82);line(0,-80,20,-60)}
+  else if(p.b){line(0,-80,28,-65);line(28,-65,24,-105)}
+  else{line(0,-80,22,-62);line(0,-80,-18,-58)}
+}
+function basilica(){
+  const box=(c,a,b,w,h)=>{x.fillStyle=c;x.fillRect(a,b,w,h)};
+  const poly=(c,pts)=>{x.fillStyle=c;x.beginPath();pts.forEach(([a,b],i)=>i?x.lineTo(a,b):x.moveTo(a,b));x.fill()};
+  const half=(c,a,b,rx,ry)=>{x.fillStyle=c;x.beginPath();x.ellipse(a,b,rx,ry,0,Math.PI,Math.PI*2);x.fill()};
+  const sky=x.createLinearGradient?.(0,0,0,300);
+  if(sky){sky.addColorStop(0,'#1d2b5c');sky.addColorStop(1,'#d9805f')}
+  box(sky||'#1d2b5c',0,0,800,400);
+  poly('#29402f',[[0,330],[170,270],[640,270],[800,330]]); // Várhegy
+  // főépület
+  box('#d8ccb4',240,210,320,65);
+  // dob oszlopokkal és kupola
+  box('#cbbd9f',345,130,110,60);for(let i=352;i<450;i+=12)box('#f2ead8',i,136,5,50);
+  box('#e6dbc3',338,126,124,8);
+  half('#6f9c8f',400,128,57,62);
+  box('#e6dbc3',390,56,20,14);half('#6f9c8f',400,57,11,12);box('#ffd84d',399,30,3,17);box('#ffd84d',394,35,13,3);
+  // két torony
+  for(const t of [235,525]){
+    box('#d8ccb4',t,160,40,115);box('#6b5a48',t+13,170,14,24);
+    half('#6f9c8f',t+20,160,21,24);box('#ffd84d',t+19,122,3,15);box('#ffd84d',t+15,126,11,3);
+  }
+  // oszlopcsarnok és timpanon
+  box('#8d7d66',320,200,160,75);
+  for(let i=326;i<480;i+=20)box('#f4ecda',i,200,9,75);
+  box('#e6dbc3',312,190,176,11);poly('#e6dbc3',[[312,190],[400,160],[488,190]]);
+  box('#2f5d8a',0,318,800,22); // Duna
+  x.fillStyle='rgba(20,15,40,.25)';x.fillRect(0,0,800,340);
+}
+function draw(){
+  basilica();
+  x.fillStyle='#4a3b7a';x.fillRect(0,GY+4,800,60);
+  const s=local?0:Math.max(slot,0),pair=s?[foe,me]:[me,foe];
+  const score=s?[losses,wins]:[wins,losses];
+  pair.forEach((p,i)=>{
+    const col=i?'#ff5d6c':'#4fc3ff';
+    fighter(p,col);
+    x.fillStyle='#000';x.fillRect(i?450:30,20,320,20);
+    const w=3.2*Math.max(0,Math.min(100,p.h));
+    x.fillStyle=col;x.fillRect(i?770-w:30,20,w,20);
+    x.fillStyle='#fff';x.font='bold 20px system-ui';x.textAlign='center';x.fillText(score[i],i?430:370,37);
+  });
+  if(me.h<=0||foe.h<=0){
+    x.font='bold 44px system-ui';x.fillStyle='#ffd84d';
+    const blueWon=pair[1].h<=0;
+    x.fillText(local?(blueWon?'A kék nyert!':'A piros nyert!'):(foe.h<=0?'Győztél!':'Vesztettél!'),400,170);
+  }
+}
+function loop(now){
+  const dt=Math.min((now-last)/1000,.05);last=now;
+  if(!local)online();else $('st').textContent='Helyi mód: ketten egy billentyűzeten.';
+  const playing=me.h>0&&foe.h>0; // egyedül is lehet gyakorolni
+  if(playing){
+    control(me,dt,'KeyA','KeyD','KeyW','KeyS','KeyF','KeyG');
+    if(local){
+      control(foe,dt,'ArrowLeft','ArrowRight','ArrowUp','ArrowDown','KeyK','KeyL');
+      me.f=foe.x>=me.x?1:-1;foe.f=-me.f;
+      hit(me,foe);hit(foe,me);
+    }else{me.f=foe.x>=me.x?1:-1;if(ready&&foeReady)hit(foe,me)}
+  }
+  if(!counted&&(me.h<=0||foe.h<=0)){counted=true;if(me.h<=0)losses++;if(local&&foe.h<=0)wins++}
+  if(room&&!local&&now-sent>40){sent=now;
+    room.presence({j:joined,nm:$('nm').value.trim(),rd:ready,g:round,l:losses,x:Math.round(me.x),y:Math.round(me.y),f:me.f,a:me.a,n:me.n,b:me.b,h:me.h}).catch(()=>{});
+  }
+  draw();requestAnimationFrame(loop);
+}
+let base=null,busy=false;
+async function enter(code){
+  code=code.trim().toLowerCase();
+  if(!base||busy)return;
+  if(!/^[a-z0-9][a-z0-9_.-]{0,19}$/.test(code)){$('srv').textContent='A kód csak ékezet nélküli betű és szám lehet.';return}
+  busy=true;
+  try{
+    const r=await base.join(code);
+    if(room&&room!==base&&room!==r)room.leave().catch(()=>{});
+    room=r;slot=-1;peer=null;round=0;wins=losses=0;local=false;reset();
+    $('local').textContent='Egy gépen ketten';
+    r.presence({j:joined}).catch(()=>{});r.onConnection(()=>{},offline);
+    $('code').value=code;$('code').blur();$('srv').textContent='Szerver: '+code;
+  }catch(e){$('srv').textContent='Nem sikerült csatlakozni ehhez a szerverhez.'}
+  busy=false;
+}
+$('mk').onclick=()=>enter(Math.random().toString(36).slice(2,7).padEnd(5,'x'));
+$('go').onclick=()=>enter($('code').value);
+function offline(){room=null;$('st').textContent='Az online mód itt nem érhető el. Próbáld az „Egy gépen ketten” módot.'}
+requestAnimationFrame(loop);
+(async()=>{
+  try{
+    const r=window.claude&&await window.claude.use('room');
+    if(!r)return offline();
+    base=room=r;room.presence({j:joined}).catch(()=>{});
+    room.onConnection(()=>{},offline);
+  const sz=new URLSearchParams(location.search).get('szoba');if(sz)enter(sz);
+  }catch(e){offline()}
+})();
+</script>
+<style>
+#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:520px;margin:8px auto;padding:0 8px}
+#pad button{margin:0;min-height:68px;font-size:18px;-webkit-touch-callout:none}
+#pad button:active{background:#6b5bb5}
+body,canvas,button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#pad button{touch-action:none}
+</style>
+<script>
+document.getElementById('pad').addEventListener('contextmenu',e=>e.preventDefault());
+</script>
+<script>
+let roomsKey='';
+async function refresh(){
+  try{
+    const l=await (await fetch('/szobak',{cache:'no-store'})).json(),key=JSON.stringify(l);
+    if(key===roomsKey)return;roomsKey=key;
+    const els=l.map(r=>{const b=document.createElement('button');b.textContent=r.nev+' – '+r.db+' játékos · Belépés';b.style.display='block';b.style.margin='6px auto';b.onclick=()=>enter(r.nev);return b});
+    if(els.length)$('rooms').replaceChildren(...els);else $('rooms').textContent='Még nincs szoba. Hozz létre egyet!';
+  }catch(e){roomsKey='';$('rooms').textContent='A szerver nem elérhető.'}
+}
+function view(){
+  const inRoom=!!room&&room!==base,play=inRoom||local;
+  $('browser').style.display=play?'none':'';
+  $('mk').parentElement.style.display=play?'none':'';
+  $('leave').style.display=inRoom&&!local?'':'none';
+  $('lobby').style.display=inRoom&&!local?'':'none';
+  for(const id of ['c','again','st'])$(id).style.display=play?'':'none';
+  $('pad').style.display=play?'grid':'none';
+}
+$('leave').onclick=()=>{
+  room.leave().catch(()=>{});room=base;slot=-1;peer=null;ready=false;shown='';round=0;wins=losses=0;reset();
+  $('rd').textContent='Kész vagyok';$('list').replaceChildren();roomsKey='';refresh();view();
+};
+setInterval(view,200);setInterval(refresh,2000);view();refresh();
+</script>
